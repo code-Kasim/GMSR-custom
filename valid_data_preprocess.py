@@ -6,7 +6,11 @@ import cv2
 import glob
 import numpy as np
 import argparse
-import hdf5storage as hdf5
+try:
+    import hdf5storage as hdf5
+except Exception:
+    # fallback to scipy for environments without hdf5storage
+    import scipy.io as hdf5
 
 
 parser = argparse.ArgumentParser(description="SpectralSR")
@@ -56,9 +60,38 @@ def process_data(patch_size, stride, mode):
         for k in range(len(filenames_hyper)):
             print([filenames_hyper[k], filenames_rgb[k]])
             mat = hdf5.loadmat(filenames_hyper[k])
-            hyper = np.float32(np.array(mat['ref']))
-            hyper = np.transpose(hyper, [2,0,1])
-            # print(hyper.shape)
+            # accept common .mat keys used by different datasets
+            if 'ref' in mat:
+                hyper = np.array(mat['ref'], dtype=np.float32)
+            elif 'rad' in mat:
+                hyper = np.array(mat['rad'], dtype=np.float32)
+            elif 'cube' in mat:
+                hyper = np.array(mat['cube'], dtype=np.float32)
+            elif 'data' in mat:
+                hyper = np.array(mat['data'], dtype=np.float32)
+            else:
+                found = False
+                for kkey, v in mat.items():
+                    try:
+                        arr = np.array(v)
+                        if arr.ndim >= 3:
+                            hyper = np.float32(arr)
+                            found = True
+                            break
+                    except Exception:
+                        continue
+                if not found:
+                    raise KeyError(f"Cannot find hyperspectral cube key in {filenames_hyper[k]}. Keys: {list(mat.keys())}")
+            # normalize shape: support both (H,W,B) and (B,H,W)
+            if hyper.ndim == 3:
+                if hyper.shape[0] <= 50:
+                    pass
+                elif hyper.shape[2] <= 50:
+                    hyper = np.transpose(hyper, [2,0,1])
+                else:
+                    if hyper.shape[2] > hyper.shape[0]:
+                        hyper = np.transpose(hyper, [2,0,1])
+            hyper = hyper.astype(np.float32)
             hyper = normalize(hyper, max_val=1., min_val=0.)
             # load rgb image
             rgb = cv2.imread(filenames_rgb[k])  # imread -> BGR model

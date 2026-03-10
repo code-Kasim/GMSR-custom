@@ -5,8 +5,15 @@ import torch.nn as nn
 import logging
 import numpy as np
 import os
-import hdf5storage
-import h5py
+try:
+    import hdf5storage
+except Exception:
+    hdf5storage = None
+
+try:
+    import h5py
+except Exception:
+    h5py = None
 from math import exp
 import torch.nn.functional as F
 from scipy.io import loadmat
@@ -53,7 +60,20 @@ def save_checkpoint(model_path, epoch, iteration, model, optimizer):
 
 
 def save_matv73(mat_name, var_name, var):
-    hdf5storage.savemat(mat_name, {var_name: var}, format='7.3', store_python_metadata=True)
+    # Prefer hdf5storage when available (supports v7.3). Otherwise fall back to scipy.io.savemat.
+    if hdf5storage is not None:
+        try:
+            hdf5storage.savemat(mat_name, {var_name: var}, format='7.3', store_python_metadata=True)
+            return
+        except Exception:
+            # fall through to fallback saver
+            pass
+    try:
+        from scipy.io import savemat
+        savemat(mat_name, {var_name: var})
+    except Exception as e:
+        # surface a helpful error if nothing can write the mat
+        raise RuntimeError(f"Cannot save .mat file {mat_name}: {e}")
 
 
 def record_loss(loss_csv,epoch, iteration, epoch_time, lr, train_loss, hyper_loss, all_loss, test_mrae, test_rmse, test_psnr):
@@ -104,6 +124,93 @@ class Loss_MRAE(nn.Module):
         error = torch.abs(outputs - label) / (label+0.001)
         mrae = torch.mean(error.contiguous().view(-1))
         return mrae
+
+class Loss_SAM(nn.Module):
+    """
+    Spectral Angle Mapper (SAM) loss.
+    Measures the spectral angle between predicted and ground truth hyperspectral vectors.
+    Lower is better. Common range: 0-90 degrees, excellent results: <5 degrees.
+    Critical for vegetation HSI where spectral shape matters more than absolute values.
+    """
+    def __init__(self):
+        super(Loss_SAM, self).__init__()
+
+    def forward(self, outputs, label, eps=1e-8):
+        """
+        Args:
+            outputs: (B, C, H, W) predicted hyperspectral image
+            label: (B, C, H, W) ground truth hyperspectral image
+            eps: small value to avoid division by zero
+        Returns:
+            SAM in degrees (scalar)
+        """
+        assert outputs.shape == label.shape
+        # Reshape to (B, C, H*W) -> (B, H*W, C) for spectral vectors
+        B, C, H, W = outputs.shape
+        outputs_flat = outputs.view(B, C, H * W).permute(0, 2, 1)  # (B, H*W, C)
+        label_flat = label.view(B, C, H * W).permute(0, 2, 1)      # (B, H*W, C)
+        
+        # Compute dot product: sum over spectral dimension
+        dot_product = torch.sum(outputs_flat * label_flat, dim=2)  # (B, H*W)
+        
+        # Compute norms
+        norm_outputs = torch.norm(outputs_flat, p=2, dim=2) + eps  # (B, H*W)
+        norm_label = torch.norm(label_flat, p=2, dim=2) + eps      # (B, H*W)
+        
+        # Compute cosine similarity
+        cos_angle = dot_product / (norm_outputs * norm_label)
+        
+        # Clamp to valid range for arccos
+        cos_angle = torch.clamp(cos_angle, -1.0, 1.0)
+        
+        # Compute angle in radians then convert to degrees
+        angle_rad = torch.acos(cos_angle)
+        angle_deg = angle_rad * (180.0 / np.pi)
+        
+        # Return mean SAM across all spatial pixels
+        sam = torch.mean(angle_deg)
+        return sam
+
+class Loss_ERGAS(nn.Module):
+    """
+    Erreur Relative Globale Adimensionnelle de Synthèse (ERGAS).
+    Dimensionless global relative error of synthesis.
+    Lower is better. Excellent results: <3, Good: 3-5, Acceptable: 5-8.
+    Common metric in remote sensing for multi-spectral quality assessment.
+    """
+    def __init__(self):
+        super(Loss_ERGAS, self).__init__()
+
+    def forward(self, outputs, label, scale=1.0, eps=1e-8):
+        """
+        Args:
+            outputs: (B, C, H, W) predicted hyperspectral image
+            label: (B, C, H, W) ground truth hyperspectral image
+            scale: ratio of pixel sizes (default 1.0 for same resolution)
+            eps: small value to avoid division by zero
+        Returns:
+            ERGAS value (scalar)
+        """
+        assert outputs.shape == label.shape
+        B, C, H, W = outputs.shape
+        
+        # Compute mean for each band across spatial dimensions
+        mean_label = torch.mean(label.view(B, C, -1), dim=2) + eps  # (B, C)
+        
+        # Compute MSE for each band
+        mse_per_band = torch.mean((outputs.view(B, C, -1) - label.view(B, C, -1)) ** 2, dim=2)  # (B, C)
+        
+        # Compute relative squared error for each band
+        relative_squared_error = mse_per_band / (mean_label ** 2)  # (B, C)
+        
+        # Mean across bands
+        mean_rse = torch.mean(relative_squared_error, dim=1)  # (B,)
+        
+        # ERGAS formula
+        ergas = 100.0 * scale * torch.sqrt(mean_rse)
+        
+        # Return mean across batch
+        return torch.mean(ergas)
 
 class Loss_train(nn.Module):
     def __init__(self):

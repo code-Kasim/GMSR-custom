@@ -1,0 +1,51 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+.venv_gmsr/
+venv/
+env/
+.env/
+
+# Dataset files (large binary files)
+data/ARAD_1K/train_mat/
+data/ARAD_1K/train_npy/
+data/ARAD_1K/train_npz/
+data/ARAD_1K/train_rgb/
+data/ARAD_1K/val_mat/
+data/ARAD_1K/val_npy/
+data/ARAD_1K/val_npz/
+data/ARAD_1K/val_rgb/
+data/ARAD_1K_Mirror/
+*.mat
+*.npy
+*.npz
+
+# Keep SRF folder but ignore large files
+data/SRF/*.mat
+data/SRF/*.npz
+
+# Model checkpoints and results
+results/
+checkpoints/
+*.pth
+*.pt
+*.ckpt
+
+# Logs
+*.log
+training_*.log
+
+# IDE
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/

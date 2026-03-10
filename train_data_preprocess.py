@@ -6,7 +6,11 @@ import cv2
 import glob
 import numpy as np
 import argparse
-import hdf5storage as hdf5
+try:
+    import hdf5storage as hdf5
+except Exception:
+    # fallback to scipy for environments without hdf5storage
+    import scipy.io as hdf5
 import random
 
 
@@ -18,6 +22,8 @@ parser.add_argument("--train_data_path1", type=str, default='/share/wangxinying/
 # parser.add_argument("--train_data_path2", type=str, default='./Dataset/Train2', help="preprocess_data_path")
 # parser.add_argument("--train_data_path3", type=str, default='./Dataset/Train3', help="preprocess_data_path")
 # parser.add_argument("--train_data_path4", type=str, default='./Dataset/Train4', help="preprocess_data_path")
+# Alias to match README examples: allow using --train_data_path
+parser.add_argument("--train_data_path", type=str, default=None, help="(alias) preprocess_data_path")
 opt = parser.parse_args()
 # 1
 
@@ -65,8 +71,41 @@ def process_data(patch_size, stride, mode):
         for k in range(len(filenames_hyper)):
             print([filenames_hyper[k], filenames_rgb[k]])
             mat = hdf5.loadmat(filenames_hyper[k])
-            hyper = np.float32(np.array(mat['ref']))
-            hyper = np.transpose(hyper, [2,0,1]) # (31,512,512)
+            # accept multiple common key names used in different datasets
+            if 'ref' in mat:
+                hyper = np.array(mat['ref'], dtype=np.float32)
+            elif 'rad' in mat:
+                hyper = np.array(mat['rad'], dtype=np.float32)
+            elif 'cube' in mat:
+                hyper = np.array(mat['cube'], dtype=np.float32)
+            elif 'data' in mat:
+                hyper = np.array(mat['data'], dtype=np.float32)
+            else:
+                # fallback: pick first array-like item with >=3 dims
+                found = False
+                for kkey, v in mat.items():
+                    try:
+                        arr = np.array(v)
+                        if arr.ndim >= 3:
+                            hyper = np.float32(arr)
+                            found = True
+                            break
+                    except Exception:
+                        continue
+                if not found:
+                    raise KeyError(f"Cannot find hyperspectral cube key in {filenames_hyper[k]}. Keys: {list(mat.keys())}")
+            # normalize shape: support both (H,W,B) and (B,H,W)
+            if hyper.ndim == 3:
+                # if first dim is small (likely bands), assume (B,H,W)
+                if hyper.shape[0] <= 50:
+                    pass  # already (B,H,W)
+                elif hyper.shape[2] <= 50:
+                    hyper = np.transpose(hyper, [2,0,1])
+                else:
+                    # fallback: if width/height > bands, try to detect
+                    if hyper.shape[2] > hyper.shape[0]:
+                        hyper = np.transpose(hyper, [2,0,1])
+            hyper = hyper.astype(np.float32)
             hyper = normalize(hyper, max_val=1., min_val=0.)
             print(hyper.max())
             # load rgb image
@@ -86,6 +125,9 @@ def process_data(patch_size, stride, mode):
                 sub_rgb = patches_rgb[:, :, :, j]
 
                 # train_data_path_array = [opt.train_data_path1, opt.train_data_path2, opt.train_data_path3, opt.train_data_path4]
+                # allow alias from README examples
+                if opt.train_data_path is not None:
+                    opt.train_data_path1 = opt.train_data_path
                 train_data_path_array = [opt.train_data_path1]
                 random.shuffle(train_data_path_array)
                 train_data_path = os.path.join(train_data_path_array[0], 'train'+str(patch_num)+'.npz')

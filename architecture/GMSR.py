@@ -260,16 +260,18 @@ class SpatialAttention(nn.Module):
         # 拼接两个方向上的梯度
         spatial_gradients = torch.cat((gradient_x, gradient_y), dim=1)
 
+        # avoid division by zero when spatial_gradients is constant -> add small epsilon
         min_val = torch.min(spatial_gradients)
         max_val = torch.max(spatial_gradients)
+        denom = (max_val - min_val).clamp(min=1e-8)
         # 归一化
-        normalized_gradients = (spatial_gradients - min_val) / (max_val - min_val)
+        normalized_gradients = (spatial_gradients - min_val) / denom
 
         avg_out = torch.mean(normalized_gradients, dim=1, keepdim=True)
         max_out, _ = torch.max(normalized_gradients, dim=1, keepdim=True)
         attention = torch.cat([avg_out, max_out], dim=1)
         attention = self.conv1(attention)
-        return x*self.sigmoid(attention)
+        return x * self.sigmoid(attention)
 
 
 class GMSR(nn.Module):
@@ -330,6 +332,39 @@ class GMSR(nn.Module):
             nn.Conv2d(93, 31, 1, 1, 0),
             nn.GELU()
         )
+        # Dataset-Adaptive Spectral Calibration (DASC)
+        # Per-band learnable scale and bias that can be fine-tuned per-dataset.
+        # Initialized to identity transform (scale=1, bias=0).
+        self.out_channels = out_channels
+        self.register_parameter('scale', nn.Parameter(torch.ones(out_channels)))
+        self.register_parameter('bias', nn.Parameter(torch.zeros(out_channels)))
+
+    def save_calibration(self, path):
+        """Save current scale and bias to a .npz file for the active dataset."""
+        try:
+            import numpy as _np
+            _np.savez(path, scale=self.scale.detach().cpu().numpy(), bias=self.bias.detach().cpu().numpy())
+        except Exception as e:
+            print('save_calibration failed:', e)
+
+    def load_calibration(self, path, strict=True):
+        """Load scale and bias from a .npz file if present."""
+        try:
+            import numpy as _np
+            d = _np.load(path)
+            sc = d.get('scale', None)
+            bs = d.get('bias', None)
+            if sc is not None:
+                with torch.no_grad():
+                    self.scale.copy_(torch.from_numpy(sc).to(self.scale.device, dtype=self.scale.dtype))
+            if bs is not None:
+                with torch.no_grad():
+                    self.bias.copy_(torch.from_numpy(bs).to(self.bias.device, dtype=self.bias.dtype))
+            return True
+        except Exception as e:
+            if strict:
+                print('load_calibration failed:', e)
+            return False
     def forward(self,rgb):#(16,16,512)
         a0 = self.output1(rgb)
         a1 = self.VSS1(a0)
@@ -348,6 +383,15 @@ class GMSR(nn.Module):
         c2 = self.spatial_attention(c0)
         c3 = self.spectral_attention3(c0)
         c = c0 + self.conv3(torch.cat([c1, c2, c3], 1))
+
+        # Apply Dataset-Adaptive Spectral Calibration (per-band scale and bias)
+        try:
+            sc = self.scale.view(1, -1, 1, 1)
+            bs = self.bias.view(1, -1, 1, 1)
+            c = c * sc + bs
+        except Exception:
+            # If any shape mismatch, fall back to original output
+            pass
 
         return c
 
